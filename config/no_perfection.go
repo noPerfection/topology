@@ -231,6 +231,14 @@ func Load(mushroomURL string, substrates ...mushroom.Substrate) (NoPerfection, e
 	return appConfig, nil
 }
 
+// MushroomURL returns the config location passed to Load (file path or pkg link).
+func (a *NoPerfection) MushroomURL() string {
+	if a == nil {
+		return ""
+	}
+	return a.mushroomURL
+}
+
 // Reload re-reads the topology from the JSON file on disk, replacing the
 // in-memory state.  Call this after all IPC dep services have started so
 // that any public keys they wrote directly to the file (when they could not

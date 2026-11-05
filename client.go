@@ -544,6 +544,30 @@ func (c *Client) Rollback(snapshot string) error {
 	return nil
 }
 
+// ConfigMushroomURL returns the config mushroom URL of the running topology handler.
+func (c *Client) ConfigMushroomURL() (string, error) {
+	req := message.Request{
+		Command:    ConfigMushroom,
+		Parameters: datatype.New(),
+	}
+
+	reply, err := c.Request(&req)
+	if err != nil {
+		return "", fmt.Errorf("socket.Request('%s'): %w", ConfigMushroom, err)
+	}
+
+	if !reply.IsOK() {
+		return "", fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
+	}
+
+	url, err := reply.ReplyParameters().StringValue("mushroom_url")
+	if err != nil {
+		return "", fmt.Errorf("reply.Parameters.StringValue('mushroom_url'): %w", err)
+	}
+
+	return url, nil
+}
+
 // CloseTopologyHandler closes the running topology handler (control and main sockets).
 func (c *Client) CloseTopologyHandler() error {
 	req := message.Request{

@@ -39,15 +39,17 @@ const (
 	Rollback                      = "rollback"
 	Reload                        = "reload"
 	Close                         = "close"
+	ConfigMushroom                = "config-mushroom"
 )
 
 // Handler acts as the router from other app processes to the topology.
 type Handler struct {
-	handler  protocolHandler.Interface // Receive commands
-	config   *config.NoPerfection
-	topology *Topology // dependency service runtime
-	started  bool
-	mu       sync.Mutex
+	handler           protocolHandler.Interface // Receive commands
+	config            *config.NoPerfection
+	topology          *Topology // dependency service runtime
+	configMushroomURL string
+	started           bool
+	mu                sync.Mutex
 }
 
 var topologyMutationMu sync.Mutex
@@ -87,9 +89,10 @@ func NewHandler(configMushroomURL string, substrates ...mushroom.Substrate) (*Ha
 	handler.SetMushroomURL(TopologyHandlerMushroomURL)
 
 	return &Handler{
-		config:   &appConfig,
-		topology: New(),
-		handler:  handler,
+		config:            &appConfig,
+		topology:          New(),
+		handler:           handler,
+		configMushroomURL: configMushroomURL,
 	}, nil
 }
 
@@ -1017,6 +1020,9 @@ func (h *Handler) Start() error {
 	}
 	if err := h.handler.Route(Close, h.onClose); err != nil {
 		return fmt.Errorf("h.handler.Route('%s'): %v", Close, err)
+	}
+	if err := h.handler.Route(ConfigMushroom, h.onConfigMushroom); err != nil {
+		return fmt.Errorf("h.handler.Route('%s'): %v", ConfigMushroom, err)
 	}
 	if err := h.handler.Start(); err != nil {
 		return fmt.Errorf("h.handler.Start(): %w", err)
