@@ -38,6 +38,7 @@ const (
 	Snapshot                      = "snapshot"
 	Rollback                      = "rollback"
 	Reload                        = "reload"
+	Close                         = "close"
 )
 
 // Handler acts as the router from other app processes to the topology.
@@ -729,11 +730,29 @@ func (h *Handler) onGetHandler(req message.RequestInterface) message.ReplyInterf
 		return req.Fail(fmt.Sprintf("h.handlerConfig(%q): %v", mushroomURL, err))
 	}
 
-	params, err := datatype.NewFromInterface(record)
+	params, err := datatype.NewFromInterface(serializeHandler(record))
 	if err != nil {
 		return req.Fail(fmt.Sprintf("datatype.NewFromInterface: %v", err))
 	}
 	return req.Ok(params)
+}
+
+// serializeHandler copies record and replaces nil slices that encode as JSON null.
+// datatype.NewFromInterface rejects null values, and a proxy often has no outbounds until handshake.
+func serializeHandler(record config.Handler) config.Handler {
+	if proxy, ok := record.AsProxyHandler(); ok {
+		if proxy.Outbounds == nil {
+			proxy.Outbounds = []string{}
+		}
+		return proxy
+	}
+	if extension, ok := record.AsExtensionHandler(); ok {
+		if extension.Inbounds == nil {
+			extension.Inbounds = []string{}
+		}
+		return extension
+	}
+	return record
 }
 
 // onGetFacade returns the facade Mushroom link for a service.
@@ -889,6 +908,27 @@ func (h *Handler) onReload(req message.RequestInterface) message.ReplyInterface 
 	return req.Ok(datatype.New())
 }
 
+func (h *Handler) onClose(req message.RequestInterface) message.ReplyInterface {
+	go func() {
+		h.mu.Lock()
+		h.started = false
+		handler := h.handler
+		h.mu.Unlock()
+		if handler != nil {
+			_ = handler.Close()
+		}
+	}()
+	return req.Ok(datatype.New())
+}
+
+func (h *Handler) onConfigMushroom(req message.RequestInterface) message.ReplyInterface {
+	url := ""
+	if h.config != nil {
+		url = h.config.MushroomURL()
+	}
+	return req.Ok(datatype.New().Set("mushroom_url", url))
+}
+
 // StopAllSpawnedProcesses stops every dependency process spawned by this handler.
 func (h *Handler) StopAllSpawnedProcesses() error {
 	if h == nil || h.topology == nil {
@@ -899,6 +939,7 @@ func (h *Handler) StopAllSpawnedProcesses() error {
 
 // Start starts the dependency handler with the available operations.
 func (h *Handler) Start() error {
+	fmt.Printf("\t\t\t\t\tstart topology handler\n")
 	if h == nil {
 		return fmt.Errorf("handler is nil")
 	}
@@ -908,15 +949,18 @@ func (h *Handler) Start() error {
 	if h.started {
 		return nil
 	}
+	fmt.Printf("\t\t\t\t\tisTopologyAlreadyRunning\n")
 	if h.isTopologyAlreadyRunning() {
 		h.started = true
 		return nil
 	}
+	fmt.Printf("\t\t\t\t\trestartExistingTopologyHandler\n")
 	if h.restartExistingTopologyHandler() {
 		h.started = true
 		return nil
 	}
 
+	fmt.Printf("\t\t\t\t\troute topology handler\n")
 	if err := h.handler.Route(IsRunning, h.onIsRunning); err != nil {
 		return fmt.Errorf("h.handler.Route('%s'): %v", IsRunning, err)
 	}
@@ -971,7 +1015,9 @@ func (h *Handler) Start() error {
 	if err := h.handler.Route(Reload, h.onReload); err != nil {
 		return fmt.Errorf("h.handler.Route('%s'): %v", Reload, err)
 	}
-
+	if err := h.handler.Route(Close, h.onClose); err != nil {
+		return fmt.Errorf("h.handler.Route('%s'): %v", Close, err)
+	}
 	if err := h.handler.Start(); err != nil {
 		return fmt.Errorf("h.handler.Start(): %w", err)
 	}

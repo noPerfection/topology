@@ -340,3 +340,39 @@ func (test *TestHandlerSuite) TestTopologyInterfaceAfterStartBlocked() {
 func TestHandler(t *testing.T) {
 	suite.Run(t, new(TestHandlerSuite))
 }
+
+func TestHandlerForReplyNilOutbounds(t *testing.T) {
+	record := config.ProxyHandler{
+		IndependentHandler: config.IndependentHandler{
+			Type:     config.SyncReplierType,
+			Category: "main",
+			Endpoint: message.NewEndpoint("localhost", 8003),
+		},
+		Routes: []string{"hello"},
+	}
+
+	params, err := datatype.NewFromInterface(serializeHandler(record))
+	if err != nil {
+		t.Fatalf("datatype.NewFromInterface: %v", err)
+	}
+	outbounds, ok := params["outbounds"].([]any)
+	if !ok {
+		t.Fatalf("outbounds = %#v, want empty list", params["outbounds"])
+	}
+	if len(outbounds) != 0 {
+		t.Fatalf("len(outbounds) = %d, want 0", len(outbounds))
+	}
+
+	kept := config.ProxyHandler{
+		IndependentHandler: record.IndependentHandler,
+		Outbounds:          []string{"pkg:$?var=services[name:hello-world]&category=main"},
+	}
+	params, err = datatype.NewFromInterface(serializeHandler(kept))
+	if err != nil {
+		t.Fatalf("datatype.NewFromInterface with outbound: %v", err)
+	}
+	outbounds, ok = params["outbounds"].([]any)
+	if !ok || len(outbounds) != 1 || outbounds[0] != kept.Outbounds[0] {
+		t.Fatalf("outbounds = %#v, want the existing url", params["outbounds"])
+	}
+}

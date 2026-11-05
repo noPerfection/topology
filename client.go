@@ -544,6 +544,25 @@ func (c *Client) Rollback(snapshot string) error {
 	return nil
 }
 
+// CloseTopologyHandler closes the running topology handler (control and main sockets).
+func (c *Client) CloseTopologyHandler() error {
+	req := message.Request{
+		Command:    Close,
+		Parameters: datatype.New(),
+	}
+
+	reply, err := c.Request(&req)
+	if err != nil {
+		return fmt.Errorf("socket.Request('%s'): %w", Close, err)
+	}
+
+	if !reply.IsOK() {
+		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
+	}
+
+	return nil
+}
+
 // Reload re-reads the topology JSON file from disk.
 func (c *Client) Reload() error {
 	req := message.Request{
