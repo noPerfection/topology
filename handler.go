@@ -942,7 +942,6 @@ func (h *Handler) StopAllSpawnedProcesses() error {
 
 // Start starts the dependency handler with the available operations.
 func (h *Handler) Start() error {
-	fmt.Printf("\t\t\t\t\tstart topology handler\n")
 	if h == nil {
 		return fmt.Errorf("handler is nil")
 	}
@@ -952,18 +951,15 @@ func (h *Handler) Start() error {
 	if h.started {
 		return nil
 	}
-	fmt.Printf("\t\t\t\t\tisTopologyAlreadyRunning\n")
 	if h.isTopologyAlreadyRunning() {
 		h.started = true
 		return nil
 	}
-	fmt.Printf("\t\t\t\t\trestartExistingTopologyHandler\n")
 	if h.restartExistingTopologyHandler() {
 		h.started = true
 		return nil
 	}
 
-	fmt.Printf("\t\t\t\t\troute topology handler\n")
 	if err := h.handler.Route(IsRunning, h.onIsRunning); err != nil {
 		return fmt.Errorf("h.handler.Route('%s'): %v", IsRunning, err)
 	}
