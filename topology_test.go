@@ -164,7 +164,7 @@ func (test *TestDepManagerSuite) Test_12_AddRemoveService() {
 			},
 		},
 	}
-	err = handler.AddService(service)
+	_, err = handler.AddService(service)
 	s().NoError(err)
 
 	got, err := cfg.GetService("extra-service")
@@ -180,7 +180,7 @@ func (test *TestDepManagerSuite) Test_12_AddRemoveService() {
 	err = handler.RemoveService("missing")
 	s().Error(err)
 
-	err = handler.AddService(config.Service{
+	_, err = handler.AddService(config.Service{
 		Type:         config.ProxyType,
 		Name:         "plain-service",
 		StartCommand: "echo plain",

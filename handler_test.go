@@ -101,7 +101,7 @@ func TestHandlerTopologyInterfaceBeforeStart(t *testing.T) {
 		t.Fatalf("newHandler: %v", err)
 	}
 
-	err = handler.AddService(config.Service{
+	_, err = handler.AddService(config.Service{
 		Type: config.ProxyType,
 		Name: "pre-start-service",
 		Handlers: []config.Handler{
@@ -187,7 +187,7 @@ func TestHandlerConcurrentPreStartCallsAcrossInstances(t *testing.T) {
 	}
 
 	for i := range handlers {
-		if err := handlers[0].AddService(testHandlerService("set-service-" + string(rune('a'+i)))); err != nil {
+		if _, err := handlers[0].AddService(testHandlerService("set-service-" + string(rune('a'+i)))); err != nil {
 			t.Fatalf("seed service %d: %v", i, err)
 		}
 	}
@@ -202,7 +202,8 @@ func TestHandlerConcurrentPreStartCallsAcrossInstances(t *testing.T) {
 			<-start
 
 			errs <- handler.SetService(testHandlerService("set-service-" + string(rune('a'+index))))
-			errs <- handler.AddService(testHandlerService("add-service-" + string(rune('a'+index))))
+			_, addErr := handler.AddService(testHandlerService("add-service-" + string(rune('a'+index))))
+			errs <- addErr
 			errs <- handler.RemoveService("set-service-" + string(rune('a'+index)))
 			_, err := handler.StartService("set-service-" + string(rune('a'+index)))
 			errs <- err
@@ -260,7 +261,8 @@ func closeTopologyHandler(t *testing.T) {
 func (test *TestHandlerSuite) TestTopologyInterfaceAfterStartBlocked() {
 	s := test.Suite.Require
 
-	s().Error(test.depHandler.AddService(config.Service{Name: "blocked", Type: config.ProxyType}))
+	_, addErr := test.depHandler.AddService(config.Service{Name: "blocked", Type: config.ProxyType})
+	s().Error(addErr)
 	s().Error(test.depHandler.SetService(config.Service{Name: "blocked", Type: config.ProxyType}))
 	s().Error(test.depHandler.RemoveService("blocked"))
 	_, err := test.depHandler.StartService("blocked")

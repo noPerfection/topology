@@ -121,16 +121,19 @@ func optionalParent(params datatype.KeyValue) []string {
 }
 
 // AddService registers a service in the topology configuration before the
-// topology handler is started.
-func (h *Handler) AddService(record config.Service, parent ...string) error {
+// topology handler is started. Returns the full Mushroom link of the service.
+func (h *Handler) AddService(record config.Service, parent ...string) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if err := h.requireNotStarted(); err != nil {
-		return err
+		return "", err
 	}
 
-	return h.addService(record, parent...)
+	if err := h.addService(record, parent...); err != nil {
+		return "", err
+	}
+	return h.getLink(serviceQueryURL(record.Name, resolveParent(parent...)))
 }
 
 // SetService updates a service in the topology configuration before the topology
@@ -276,17 +279,17 @@ func (h *Handler) Services() ([]config.Service, error) {
 //	inproc   ✅     ✅     ✅
 //	ipc      ✅     ✅     ❌
 //	tcp      ✅     ❌     ❌
-func (h *Handler) ValidateProtocolOrder(mushroomURL string) error {
+func (h *Handler) ValidateProtocolOrder(mushroomURL string) ([]string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if err := h.requireNotStarted(); err != nil {
-		return err
+		return nil, err
 	}
 
 	service, err := h.service(mushroomURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	topologyMutationMu.Lock()
@@ -295,9 +298,10 @@ func (h *Handler) ValidateProtocolOrder(mushroomURL string) error {
 	return h.config.ValidateProtocolOrdersFor(service)
 }
 
-// ValidateInprocServiceManagers checks if the service is inproc, then its manager must be inproc too.
-// *pkg:golang/github.com/noPerfection/topology/config?var=NoPerfection.ValidateInprocServiceManagers&comment=true
-func (h *Handler) ValidateInprocServiceManagers() error {
+// ValidateInprocServiceManager checks if the service is inproc, then its manager must be inproc too.
+// With no service URL, every registered service is checked. With a service URL, only that service is checked.
+// *pkg:golang/github.com/noPerfection/topology/config?var=NoPerfection.ValidateInprocServiceManager&comment=true
+func (h *Handler) ValidateInprocServiceManager(serviceURL ...string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -305,7 +309,7 @@ func (h *Handler) ValidateInprocServiceManagers() error {
 		return err
 	}
 
-	return h.config.ValidateInprocServiceManagers()
+	return h.config.ValidateInprocServiceManager(serviceURL...)
 }
 
 // InprocessDepNumber counts inproc dependency services for the given service.
@@ -607,11 +611,17 @@ func (h *Handler) onAddService(req message.RequestInterface) message.ReplyInterf
 		return req.Fail(fmt.Sprintf("kv.Interface('config.Service'): %v", err))
 	}
 
-	if err := h.addService(record, optionalParent(req.RouteParameters())...); err != nil {
+	parent := optionalParent(req.RouteParameters())
+	if err := h.addService(record, parent...); err != nil {
 		return req.Fail(fmt.Sprintf("h.addService('%s'): %v", record.Name, err))
 	}
 
-	return req.Ok(datatype.New())
+	link, err := h.getLink(serviceQueryURL(record.Name, resolveParent(parent...)))
+	if err != nil {
+		return req.Fail(fmt.Sprintf("h.getLink('%s'): %v", record.Name, err))
+	}
+
+	return req.Ok(datatype.New().Set("link", link))
 }
 
 // onSetService updates a service in the topology configuration.
@@ -826,20 +836,32 @@ func (h *Handler) onValidateProtocolOrder(req message.RequestInterface) message.
 	topologyMutationMu.Lock()
 	defer topologyMutationMu.Unlock()
 
-	if err := h.config.ValidateProtocolOrdersFor(service); err != nil {
+	missing, err := h.config.ValidateProtocolOrdersFor(service)
+	if err != nil {
 		return req.Fail(fmt.Sprintf("h.config.ValidateProtocolOrdersFor(%q): %v", mushroomURL, err))
 	}
+	if missing == nil {
+		missing = []string{}
+	}
 
-	return req.Ok(datatype.New())
+	return req.Ok(datatype.New().Set("missing-links", missing))
 }
 
-// onValidateInprocServiceManagers checks every registered service: if inproc, its manager must be inproc.
+// onValidateInprocServiceManagers checks inproc managers.
+// An optional 'service' limits the check to that service. Without it, every registered service is checked.
 func (h *Handler) onValidateInprocServiceManagers(req message.RequestInterface) message.ReplyInterface {
 	topologyMutationMu.Lock()
 	defer topologyMutationMu.Unlock()
 
-	if err := h.config.ValidateInprocServiceManagers(); err != nil {
-		return req.Fail(fmt.Sprintf("h.config.ValidateInprocServiceManagers: %v", err))
+	var err error
+	serviceURL, paramErr := req.RouteParameters().StringValue(Service)
+	if paramErr != nil || serviceURL == "" {
+		err = h.config.ValidateInprocServiceManager()
+	} else {
+		err = h.config.ValidateInprocServiceManager(serviceURL)
+	}
+	if err != nil {
+		return req.Fail(fmt.Sprintf("h.config.ValidateInprocServiceManager: %v", err))
 	}
 
 	return req.Ok(datatype.New())

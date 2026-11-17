@@ -80,6 +80,8 @@ type TopologyInterface interface {
 	// Dereference Mushroom URL:
 	//
 	//	svc, err := tp.Service("*pkg:$?var=services[name:auth_proxy]")
+	//
+	// Returns an error wrapping config.ErrServiceNotFound if the service doesn't exist.
 	Service(mushroomURL string) (config.Service, error)
 
 	// Handler returns a handler configuration resolved by dereference Mushroom URL.
@@ -123,16 +125,17 @@ type TopologyInterface interface {
 	// Services returns the list of configured services.
 	Services() ([]config.Service, error)
 
-	// AddService registers a service in the topology configuration.
+	// AddService registers a service in the topology configuration and returns
+	// its full Mushroom link (see GetLink).
 	//
 	// Default parent (root services array):
 	//
-	//	err := tp.AddService(record)
+	//	link, err := tp.AddService(record)
 	//
 	// Explicit parent dereference Mushroom URL:
 	//
-	//	err := tp.AddService(record, "*pkg:$?var=services[name:proxy].handlers[category:main].outbounds")
-	AddService(record config.Service, parent ...string) error
+	//	link, err := tp.AddService(record, "*pkg:$?var=services[name:proxy].handlers[category:main].outbounds")
+	AddService(record config.Service, parent ...string) (string, error)
 
 	// SetService updates an existing service in the topology configuration.
 	//
@@ -182,11 +185,13 @@ type TopologyInterface interface {
 	// Dereference Mushroom URL:
 	//
 	//	err := tp.ValidateProtocolOrder("*pkg:$?var=services[name:auth_proxy]")
-	ValidateProtocolOrder(mushroomURL string) error
+	// Missing dependency links are returned when a service in the chain is not in the
+	// topology yet. The walk stops at the first missing proxy or extension in that chain.
+	ValidateProtocolOrder(mushroomURL string) ([]string, error)
 
-	// ValidateInprocServiceManagers checks every registered service: if inproc,
-	// its manager must be inproc.
-	ValidateInprocServiceManagers() error
+	// ValidateInprocServiceManager checks that an inproc service has an inproc manager.
+	// With no service URL, every registered service is checked. With a service URL, only that service is checked.
+	ValidateInprocServiceManager(serviceURL ...string) error
 
 	// InprocessDepNumber counts inproc dependency services reachable from the given
 	// service through handler-deps and command-deps.

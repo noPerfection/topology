@@ -20,6 +20,9 @@ import (
 // topology through Inoculate (pkg:$ with wildcards resolved from the colony).
 const ModuleRootMushroomPath = "pkg:$#$"
 
+// ErrServiceNotFound is returned when a service lookup matches no topology record.
+var ErrServiceNotFound = errors.New("service not found")
+
 // NoPerfection is the configuration of the entire application.
 // Consists the supported services.
 type NoPerfection struct {
@@ -159,7 +162,7 @@ func unwrapServiceValue(value any) (any, error) {
 		return value, nil
 	}
 	if len(items) == 0 {
-		return nil, fmt.Errorf("service not found")
+		return nil, ErrServiceNotFound
 	}
 	if len(items) > 1 {
 		return nil, fmt.Errorf("multiple services matched")
@@ -402,10 +405,21 @@ func (a *NoPerfection) validateExtensionHandler(extensionHandler ExtensionHandle
 	return nil
 }
 
-// ValidateInprocServiceManagers checks every registered service: if inproc, its manager must be inproc.
-func (a *NoPerfection) ValidateInprocServiceManagers() error {
+// ValidateInprocServiceManager checks that an inproc service has an inproc manager.
+// With no service URL, every registered service is checked. With a service URL, only that service is checked.
+func (a *NoPerfection) ValidateInprocServiceManager(serviceURL ...string) error {
 	if a == nil {
 		return fmt.Errorf("app struct is nil")
+	}
+	if len(serviceURL) > 1 {
+		return fmt.Errorf("ValidateInprocServiceManager: expected at most one service url")
+	}
+	if len(serviceURL) == 1 && serviceURL[0] != "" {
+		service, err := a.GetService(serviceURL[0])
+		if err != nil {
+			return err
+		}
+		return service.ValidateInprocServiceManager()
 	}
 	services, err := a.GetServices("*pkg:$?var=services")
 	if err != nil {
@@ -432,7 +446,7 @@ func (a *NoPerfection) InprocessDepNumber(serviceConfig Service) (int, error) {
 	for _, dep := range serviceConfig.HandlerDeps {
 		n, err := a.countInprocDepService(dep, seen)
 		if err != nil {
-			return 0, fmt.Errorf("handler dep %q: %w", dep, err)
+			return 0, fmt.Errorf("countInprocDepService(handler dep %q): %w", dep, err)
 		}
 		count += n
 	}
@@ -445,7 +459,7 @@ func (a *NoPerfection) InprocessDepNumber(serviceConfig Service) (int, error) {
 		for _, dep := range handler.CommandDeps {
 			n, err := a.countInprocDepService(dep, seen)
 			if err != nil {
-				return 0, fmt.Errorf("handler %q command %q: %w", handler.Category, dep.Name, err)
+				return 0, fmt.Errorf("countInprocDepService(handler %q command %q): %w", handler.Category, dep.Name, err)
 			}
 			count += n
 		}
@@ -459,14 +473,14 @@ func (a *NoPerfection) countInprocDepService(dep DepService, seen map[string]str
 	for _, link := range dep.Proxies {
 		n, err := a.countInprocDepLink(link, seen)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("countInprocDepLink(proxy: %q): %w", link, err)
 		}
 		count += n
 	}
 	for _, link := range dep.Extensions {
 		n, err := a.countInprocDepLink(link, seen)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("countInprocDepLink(extension: %q): %w", link, err)
 		}
 		count += n
 	}
@@ -476,7 +490,10 @@ func (a *NoPerfection) countInprocDepService(dep DepService, seen map[string]str
 func (a *NoPerfection) countInprocDepLink(link string, seen map[string]struct{}) (int, error) {
 	service, _, err := a.ResolveDep(link)
 	if err != nil {
-		return 0, fmt.Errorf("%q: %w", link, err)
+		if errors.Is(err, ErrServiceNotFound) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("ResolveDep(%q): %w", link, err)
 	}
 	if !service.IsInproc() {
 		return 0, nil
@@ -489,10 +506,14 @@ func (a *NoPerfection) countInprocDepLink(link string, seen map[string]struct{})
 }
 
 // ValidateProtocolOrdersFor checks protocol forwarding rules starting from serviceConfig.
-func (a *NoPerfection) ValidateProtocolOrdersFor(serviceConfig Service) error {
+// Missing services are not a failure of this walk. The returned links are the first missing
+// handler-dep proxy, handler-dep extension, command-dep proxy, and command-dep extension
+// in each dependency chain. Later proxies and extensions in that chain are not visited.
+func (a *NoPerfection) ValidateProtocolOrdersFor(serviceConfig Service) ([]string, error) {
 	if a == nil {
-		return fmt.Errorf("app struct is nil")
+		return nil, fmt.Errorf("app struct is nil")
 	}
+	var missing []string
 	if serviceConfig.Type == ProxyType {
 		for _, variant := range serviceConfig.Handlers {
 			proxyHandler, _ := variant.AsProxyHandler()
@@ -503,33 +524,63 @@ func (a *NoPerfection) ValidateProtocolOrdersFor(serviceConfig Service) error {
 			for _, outboundURL := range proxyHandler.Outbounds {
 				outboundService, outboundHandler, err := a.serviceAndHandlerFromDep(outboundURL)
 				if err != nil {
-					return fmt.Errorf("proxy %q handler %q outbound %q: %w", serviceConfig.Name, proxyHandler.Category, outboundURL, err)
+					if errors.Is(err, ErrServiceNotFound) {
+						missing, err = a.appendMissingLink(missing, outboundURL)
+						if err != nil {
+							return missing, err
+						}
+						break
+					}
+					return missing, fmt.Errorf("proxy %q handler %q outbound %q: %w", serviceConfig.Name, proxyHandler.Category, outboundURL, err)
 				}
 				if err := validateProtocolOrder(serviceConfig, variant, outboundService, outboundHandler); err != nil {
-					return fmt.Errorf("proxy %q handler %q outbound %q: %w", serviceConfig.Name, proxyHandler.Category, outboundURL, err)
+					return missing, fmt.Errorf("proxy %q handler %q outbound %q: %w", serviceConfig.Name, proxyHandler.Category, outboundURL, err)
 				}
 			}
 		}
 	}
 
 	for _, dep := range serviceConfig.HandlerDeps {
+		stopChain := false
 		for _, proxyURL := range dep.Proxies {
 			proxyService, _, err := a.serviceAndHandlerFromDep(proxyURL)
 			if err != nil {
-				return fmt.Errorf("handler dep %q proxy %q: %w", dep.Name, proxyURL, err)
+				if errors.Is(err, ErrServiceNotFound) {
+					missing, err = a.appendMissingLink(missing, proxyURL)
+					if err != nil {
+						return missing, err
+					}
+					stopChain = true
+					break
+				}
+				return missing, fmt.Errorf("handler dep %q proxy %q: %w", dep.Name, proxyURL, err)
 			}
-			if err := a.ValidateProtocolOrdersFor(proxyService); err != nil {
-				return fmt.Errorf("handler dep %q proxy %q: %w", dep.Name, proxyURL, err)
+			childMissing, err := a.ValidateProtocolOrdersFor(proxyService)
+			missing = append(missing, childMissing...)
+			if err != nil {
+				return missing, fmt.Errorf("handler dep %q proxy %q: %w", dep.Name, proxyURL, err)
 			}
+		}
+		if stopChain {
+			continue
 		}
 
 		for _, extensionURL := range dep.Extensions {
 			extensionService, _, err := a.serviceAndHandlerFromDep(extensionURL)
 			if err != nil {
-				return fmt.Errorf("handler dep %q extension %q: %w", dep.Name, extensionURL, err)
+				if errors.Is(err, ErrServiceNotFound) {
+					missing, err = a.appendMissingLink(missing, extensionURL)
+					if err != nil {
+						return missing, err
+					}
+					break
+				}
+				return missing, fmt.Errorf("handler dep %q extension %q: %w", dep.Name, extensionURL, err)
 			}
-			if err := a.ValidateProtocolOrdersFor(extensionService); err != nil {
-				return fmt.Errorf("handler dep %q extension %q: %w", dep.Name, extensionURL, err)
+			childMissing, err := a.ValidateProtocolOrdersFor(extensionService)
+			missing = append(missing, childMissing...)
+			if err != nil {
+				return missing, fmt.Errorf("handler dep %q extension %q: %w", dep.Name, extensionURL, err)
 			}
 		}
 	}
@@ -544,28 +595,60 @@ func (a *NoPerfection) ValidateProtocolOrdersFor(serviceConfig Service) error {
 		}
 
 		for _, dep := range handler.CommandDeps {
+			stopChain := false
 			for _, proxyURL := range dep.Proxies {
 				proxyService, _, err := a.serviceAndHandlerFromDep(proxyURL)
 				if err != nil {
-					return fmt.Errorf("handler %q command %q proxy %q: %w", handler.Category, dep.Name, proxyURL, err)
+					if errors.Is(err, ErrServiceNotFound) {
+						missing, err = a.appendMissingLink(missing, proxyURL)
+						if err != nil {
+							return missing, err
+						}
+						stopChain = true
+						break
+					}
+					return missing, fmt.Errorf("handler %q command %q proxy %q serviceAndHandlerFromDep: %w", handler.Category, dep.Name, proxyURL, err)
 				}
-				if err := a.ValidateProtocolOrdersFor(proxyService); err != nil {
-					return fmt.Errorf("handler %q command %q proxy %q: %w", handler.Category, dep.Name, proxyURL, err)
+				childMissing, err := a.ValidateProtocolOrdersFor(proxyService)
+				missing = append(missing, childMissing...)
+				if err != nil {
+					return missing, fmt.Errorf("handler %q command %q proxy %q ValidateProtocolOrdersFor: %w", handler.Category, dep.Name, proxyURL, err)
 				}
+			}
+			if stopChain {
+				continue
 			}
 			for _, extensionURL := range dep.Extensions {
 				extensionService, _, err := a.serviceAndHandlerFromDep(extensionURL)
 				if err != nil {
-					return fmt.Errorf("handler %q command %q extension %q: %w", handler.Category, dep.Name, extensionURL, err)
+					if errors.Is(err, ErrServiceNotFound) {
+						missing, err = a.appendMissingLink(missing, extensionURL)
+						if err != nil {
+							return missing, err
+						}
+						break
+					}
+					return missing, fmt.Errorf("handler %q command %q extension %q serviceAndHandlerFromDep: %w", handler.Category, dep.Name, extensionURL, err)
 				}
-				if err := a.ValidateProtocolOrdersFor(extensionService); err != nil {
-					return fmt.Errorf("handler %q command %q extension %q: %w", handler.Category, dep.Name, extensionURL, err)
+				childMissing, err := a.ValidateProtocolOrdersFor(extensionService)
+				missing = append(missing, childMissing...)
+				if err != nil {
+					return missing, fmt.Errorf("handler %q command %q extension %q ValidateProtocolOrdersFor: %w", handler.Category, dep.Name, extensionURL, err)
 				}
 			}
 		}
 	}
 
-	return nil
+	return missing, nil
+}
+
+// appendMissingLink records the full link of a dependency that is not in the topology.
+func (a *NoPerfection) appendMissingLink(missing []string, mushroomURL string) ([]string, error) {
+	link, err := a.GetServiceLink(mushroomURL)
+	if err != nil {
+		return missing, fmt.Errorf("GetServiceLink(%q): %w", mushroomURL, err)
+	}
+	return append(missing, link), nil
 }
 
 func (a *NoPerfection) serviceAndHandlerFromDep(mushroomURL string) (Service, Handler, error) {
@@ -811,6 +894,9 @@ func (a *NoPerfection) GetService(mushroomURL string) (Service, error) {
 
 	fruited, err := a.queryMycelium(hypha.String())
 	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return Service{}, fmt.Errorf("GetService(%q): %w", mushroomURL, ErrServiceNotFound)
+		}
 		return Service{}, err
 	}
 

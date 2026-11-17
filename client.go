@@ -3,6 +3,7 @@ package topology
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/noPerfection/datatype"
 	"github.com/noPerfection/protocol/client"
@@ -75,6 +76,9 @@ func (c *Client) Service(mushroomURL string) (config.Service, error) {
 	}
 
 	if !reply.IsOK() {
+		if strings.Contains(reply.ErrorMessage(), config.ErrServiceNotFound.Error()) {
+			return config.Service{}, fmt.Errorf("reply.Message: %w: %s", config.ErrServiceNotFound, reply.ErrorMessage())
+		}
 		return config.Service{}, fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
 	}
 
@@ -231,15 +235,16 @@ func (c *Client) Services() ([]config.Service, error) {
 	return records, nil
 }
 
-// AddService registers a service in the topology configuration.
+// AddService registers a service in the topology configuration and returns
+// its full Mushroom link.
 //
 // parent is the dereference Mushroom URL of the array to append to. When omitted,
 // the parent defaults to *pkg:$?var=services (the root services array).
 //
-//	err := client.AddService(record)
+//	link, err := client.AddService(record)
 //
-//	err := client.AddService(outbound, "*pkg:$?var=services[name:proxy].handlers[category:main].outbounds")
-func (c *Client) AddService(record config.Service, parent ...string) error {
+//	link, err := client.AddService(outbound, "*pkg:$?var=services[name:proxy].handlers[category:main].outbounds")
+func (c *Client) AddService(record config.Service, parent ...string) (string, error) {
 	params := datatype.New().Set("service", record)
 	if len(parent) > 0 && parent[0] != "" {
 		params.Set("parent", parent[0])
@@ -251,14 +256,19 @@ func (c *Client) AddService(record config.Service, parent ...string) error {
 
 	reply, err := c.Request(&req)
 	if err != nil {
-		return fmt.Errorf("socket.Submit('%s'): %w", AddService, err)
+		return "", fmt.Errorf("socket.Submit('%s'): %w", AddService, err)
 	}
 
 	if !reply.IsOK() {
-		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
+		return "", fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
 	}
 
-	return nil
+	link, err := reply.ReplyParameters().StringValue("link")
+	if err != nil {
+		return "", fmt.Errorf("reply.ReplyParameters().StringValue('link'): %w", err)
+	}
+
+	return link, nil
 }
 
 // SetService updates an existing service in the topology configuration.
@@ -437,7 +447,7 @@ func (c *Client) StopService(mushroomURL string) error {
 //	inproc   ✅     ✅     ✅
 //	ipc      ✅     ✅     ❌
 //	tcp      ✅     ❌     ❌
-func (c *Client) ValidateProtocolOrder(mushroomURL string) error {
+func (c *Client) ValidateProtocolOrder(mushroomURL string) ([]string, error) {
 	req := message.Request{
 		Command: ValidateProtocolOrder,
 		Parameters: datatype.New().
@@ -446,21 +456,37 @@ func (c *Client) ValidateProtocolOrder(mushroomURL string) error {
 
 	reply, err := c.Request(&req)
 	if err != nil {
-		return fmt.Errorf("socket.Request('%s'): %w", ValidateProtocolOrder, err)
+		return nil, fmt.Errorf("socket.Request('%s'): %w", ValidateProtocolOrder, err)
 	}
 
 	if !reply.IsOK() {
-		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
+		return nil, fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
 	}
 
-	return nil
+	missing := []string{}
+	raw, err := reply.ReplyParameters().NestedValue("missing-links")
+	if err != nil {
+		return missing, nil
+	}
+	if err := raw.Interface(&missing); err != nil {
+		return nil, fmt.Errorf("reply.ReplyParameters().NestedValue('missing-links'): %w", err)
+	}
+	return missing, nil
 }
 
-// ValidateInprocServiceManagers checks every registered service: if inproc, its manager must be inproc.
-func (c *Client) ValidateInprocServiceManagers() error {
+// ValidateInprocServiceManager checks that an inproc service has an inproc manager.
+// With no service URL, every registered service is checked. With a service URL, only that service is checked.
+func (c *Client) ValidateInprocServiceManager(serviceURL ...string) error {
+	params := datatype.New()
+	if len(serviceURL) > 1 {
+		return fmt.Errorf("ValidateInprocServiceManager: expected at most one service url")
+	}
+	if len(serviceURL) == 1 && serviceURL[0] != "" {
+		params.Set("service", serviceURL[0])
+	}
 	req := message.Request{
 		Command:    ValidateInprocServiceManagers,
-		Parameters: datatype.New(),
+		Parameters: params,
 	}
 
 	reply, err := c.Request(&req)
