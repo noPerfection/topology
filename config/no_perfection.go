@@ -234,6 +234,30 @@ func Load(mushroomURL string, substrates ...mushroom.Substrate) (NoPerfection, e
 	return appConfig, nil
 }
 
+// AddSubstrate registers a substrate on the loaded mycelium.
+// Call it after Load. A substrate passed to Load is already registered.
+// The same MushroomURL is kept once. Reload builds a new soil from this list,
+// so a substrate added here stays available after Reload.
+func (a *NoPerfection) AddSubstrate(substrate mushroom.Substrate) error {
+	if a == nil || a.mycelium == nil {
+		return fmt.Errorf("topology mycelium not set, call config.Load()")
+	}
+	if substrate == nil {
+		return fmt.Errorf("substrate is nil")
+	}
+	pattern := substrate.MushroomURL()
+	for _, existing := range a.substrates {
+		if existing != nil && existing.MushroomURL() == pattern {
+			return nil
+		}
+	}
+	if err := a.mycelium.Soil().AddSubstrate(substrate); err != nil {
+		return fmt.Errorf("soil.AddSubstrate(%q): %w", pattern, err)
+	}
+	a.substrates = append(a.substrates, substrate)
+	return nil
+}
+
 // MushroomURL returns the config location passed to Load (file path or pkg link).
 func (a *NoPerfection) MushroomURL() string {
 	if a == nil {
@@ -753,7 +777,19 @@ func (a *NoPerfection) ResolveDep(mushroomURL string) (Service, string, error) {
 	}
 
 	category := depCategory(hypha)
+	kept := map[string]string{}
+	for _, key := range []string{"endpoint.id", "endpoint.port", "public-key", "publicKey"} {
+		if hypha.AdditionalProps == nil {
+			break
+		}
+		if value := hypha.AdditionalProps[key]; value != "" {
+			kept[key] = value
+		}
+	}
 	hypha.AdditionalProps = nil
+	if len(kept) > 0 {
+		hypha.AdditionalProps = kept
+	}
 
 	service, err := a.GetService(hypha.AsDereference().String())
 	if err != nil {

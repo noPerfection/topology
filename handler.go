@@ -96,6 +96,18 @@ func NewHandler(configMushroomURL string, substrates ...mushroom.Substrate) (*Ha
 	}, nil
 }
 
+// AddSubstrate registers a substrate on the loaded config.
+// It can be called after NewHandler, including after the handler is serving.
+// A substrate is an in-process object. It cannot be sent through the topology client.
+func (h *Handler) AddSubstrate(substrate mushroom.Substrate) error {
+	if h == nil || h.config == nil {
+		return fmt.Errorf("config is nil")
+	}
+	topologyMutationMu.Lock()
+	defer topologyMutationMu.Unlock()
+	return h.config.AddSubstrate(substrate)
+}
+
 func (h *Handler) requireNotStarted() error {
 	if h == nil {
 		return fmt.Errorf("handler is nil")
@@ -493,9 +505,7 @@ func (h *Handler) service(mushroomURL string) (config.Service, error) {
 		return config.Service{}, fmt.Errorf("mushroom url is empty")
 	}
 
-	topologyMutationMu.Lock()
-	defer topologyMutationMu.Unlock()
-
+	// GetService can spore an ara manager URL, and that spore calls back into this handler.
 	record, err := h.config.GetService(mushroomURL)
 	if err != nil {
 		return config.Service{}, fmt.Errorf("config.GetService(%q): %w", mushroomURL, err)
@@ -511,9 +521,8 @@ func (h *Handler) handlerConfig(mushroomURL string) (config.Handler, error) {
 		return nil, fmt.Errorf("mushroom url is empty")
 	}
 
-	topologyMutationMu.Lock()
-	defer topologyMutationMu.Unlock()
-
+	// GetHandler can spore an ara URL, and that spore calls back into this handler.
+	// Do not hold topologyMutationMu across that call.
 	handler, err := h.config.GetHandler(mushroomURL)
 	if err != nil {
 		return nil, fmt.Errorf("config.GetHandler(%q): %w", mushroomURL, err)
@@ -1056,7 +1065,7 @@ func (h *Handler) isTopologyAlreadyRunning() bool {
 	}
 	defer client.Close()
 
-	client.Timeout(100 * time.Millisecond)
+	client.Timeout(50 * time.Millisecond)
 	client.Attempt(1)
 	running, err := client.IsRunning()
 	return err == nil && running

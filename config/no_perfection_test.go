@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ahmetson/mushroom"
 	"github.com/noPerfection/protocol/message"
 )
 
@@ -994,6 +995,47 @@ func TestLoadRejectsMushroomURLWithResourcePath(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "module, not a resource path") {
 		t.Fatalf("Load resource path error = %q", err.Error())
+	}
+}
+
+type foragingSubstrate struct {
+	url string
+}
+
+func (s foragingSubstrate) MushroomURL() string { return s.url }
+func (s foragingSubstrate) Forage(mushroom.Hypha) (any, error) {
+	return nil, fmt.Errorf("stub forage")
+}
+func (s foragingSubstrate) Digest(mushroom.Hypha, any, *mushroom.Soil) (mushroom.Mycelium, error) {
+	return nil, fmt.Errorf("stub digest")
+}
+func (s foragingSubstrate) Sow(mushroom.Hypha, any) error { return nil }
+
+func TestAddSubstrateAfterLoad(t *testing.T) {
+	loaded, err := Load(filepath.Join(t.TempDir(), "app.json"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	const ara = "*pkg:ara/noPerf#manager?var=services[name:proxy]"
+	if _, err := loaded.GetService(ara); err == nil || !strings.Contains(err.Error(), "hypha is not recognized") {
+		t.Fatalf("before AddSubstrate: %v", err)
+	}
+
+	stub := foragingSubstrate{url: "pkg:ara/noPerf#manager"}
+	if err := loaded.AddSubstrate(stub); err != nil {
+		t.Fatalf("AddSubstrate: %v", err)
+	}
+	if err := loaded.AddSubstrate(stub); err != nil {
+		t.Fatalf("AddSubstrate again: %v", err)
+	}
+	if _, err := loaded.GetService(ara); err == nil || !strings.Contains(err.Error(), "stub forage") {
+		t.Fatalf("after AddSubstrate: %v", err)
+	}
+	if err := loaded.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if _, err := loaded.GetService(ara); err == nil || !strings.Contains(err.Error(), "stub forage") {
+		t.Fatalf("after Reload: %v", err)
 	}
 }
 
