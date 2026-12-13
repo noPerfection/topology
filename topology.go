@@ -107,6 +107,13 @@ type TopologyInterface interface {
 	//	link, err := tp.GetFacade("*pkg:$?var=services[name:main]&category=main", "authorize")
 	GetFacade(mushroomURL string, command ...string) (string, error)
 
+	// GetProxyFacade resolves one proxy hop. command is an optional command route.
+	GetProxyFacade(mushroomURL string, command ...string) (string, error)
+
+	// GetExtensionFacades returns every extension facade in the dependency list for command.
+	// When command has no command dep, the handler-dep extensions are returned.
+	GetExtensionFacades(mushroomURL string, command ...string) ([]string, error)
+
 	// GetLink normalizes mushroomURL into a full Mushroom link.
 	// Dereference URLs are converted to links; plain service names are expanded.
 	// Resource paths and additional properties are preserved.

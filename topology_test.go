@@ -296,8 +296,8 @@ func (test *TestDepManagerSuite) Test_13_AddServiceTargetValidation() {
 					Category: config.ServiceManagerCategory,
 					Endpoint: message.NewEndpoint("proxy-parent-manager", 6300),
 				},
-				Outbounds: []string{
-					"pkg:$?var=services[name:proxy-outbound-child]&category=manager",
+				Outbounds: map[string][]string{
+					"main": {"pkg:$?var=services[name:proxy-outbound-child]&category=manager"},
 				},
 			},
 		},

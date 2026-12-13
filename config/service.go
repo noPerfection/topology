@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
+	"strings"
 
 	"github.com/ahmetson/mushroom"
 	"github.com/ahmetson/mushroom/substrates/json_substrate"
@@ -23,6 +25,12 @@ const (
 	// Use "ipc-handlers" to list handler categories that should be treated in ipc protocol but endpoint is tcp.
 	// Its in the service parameters: parameters.ipc-handlers: [list of handler categories]
 	IpcHandlersParameter = "ipc-handlers"
+	// MainAnchorVarParameter is the service Parameters key for the host main() variable
+	// that constructs the host service.
+	MainAnchorVarParameter = "main-anchor-var"
+	// MainTopologyVarParameter is the service Parameters key for the host main() variable
+	// passed to startInprocTopology.
+	MainTopologyVarParameter = "main-topology-var"
 )
 
 // Command Deps or Service deps per handler of service.
@@ -44,11 +52,10 @@ type IndependentHandler struct {
 type ProxyHandler struct {
 	IndependentHandler
 	Routes []string `json:"routes,omitempty"` // whitelist routes
-	// Outbounds are facade handler Mushroom links the proxy may send traffic to
-	// (e.g. pkg:$?var=services[name:worker]&category=main). Use links, not
-	// dereferences, so Fruit leaves them as strings on load.
-	Outbounds []string          `json:"outbounds"`
-	Forward   map[string]string `json:"forward,omitempty"` // command route => outbound URL listed in outbounds
+	// Outbounds maps a command to the facade handler Mushroom links the proxy may
+	// send that command to (e.g. pkg:$?var=services[name:worker]&category=main).
+	// Use links, not dereferences, so Fruit leaves them as strings on load.
+	Outbounds map[string][]string `json:"outbounds"`
 }
 
 type ExtensionHandler struct {
@@ -90,14 +97,39 @@ func (h ProxyHandler) AsProxyHandler() (ProxyHandler, bool) {
 	return h, true
 }
 
-// SetOutbound appends url when it is not already listed in outbounds.
-// Returns false when url was already present.
-func (p *ProxyHandler) SetOutbound(url string) bool {
-	if slices.Contains(p.Outbounds, url) {
+// SetOutbound appends url under command when that command does not already list it.
+// Returns false when url was already present for command.
+func (p *ProxyHandler) SetOutbound(command, url string) bool {
+	if p.Outbounds == nil {
+		p.Outbounds = map[string][]string{}
+	}
+	if slices.Contains(p.Outbounds[command], url) {
 		return false
 	}
-	p.Outbounds = append(p.Outbounds, url)
+	p.Outbounds[command] = append(p.Outbounds[command], url)
 	return true
+}
+
+// OutboundURLs lists every outbound link, commands sorted, so a default pick is stable.
+func (p ProxyHandler) OutboundURLs() []string {
+	if len(p.Outbounds) == 0 {
+		return nil
+	}
+	commands := make([]string, 0, len(p.Outbounds))
+	for command := range p.Outbounds {
+		commands = append(commands, command)
+	}
+	sort.Strings(commands)
+	urls := make([]string, 0)
+	for _, command := range commands {
+		for _, url := range p.Outbounds[command] {
+			if url == "" {
+				continue
+			}
+			urls = append(urls, url)
+		}
+	}
+	return urls
 }
 
 func (h ProxyHandler) AsExtensionHandler() (ExtensionHandler, bool) {
@@ -116,6 +148,20 @@ func (h ExtensionHandler) AsProxyHandler() (ProxyHandler, bool) {
 
 func (h ExtensionHandler) AsExtensionHandler() (ExtensionHandler, bool) {
 	return h, true
+}
+
+// SetInbound appends url when it is not already listed in inbounds.
+// command is the secured route; inbounds are the allowed caller links.
+// Returns false when url was already present.
+func (e *ExtensionHandler) SetInbound(command, url string) bool {
+	if url == "" {
+		return false
+	}
+	if slices.Contains(e.Inbounds, url) {
+		return false
+	}
+	e.Inbounds = append(e.Inbounds, url)
+	return true
 }
 
 func UnmarshalHandler(data []byte) (Handler, error) {
@@ -170,25 +216,13 @@ func handlerFromMap(raw map[string]any) (Handler, error) {
 		return handler, nil
 	}
 	if _, ok := raw["outbounds"]; ok {
-		var handler ProxyHandler
-		if err := mapInto(raw, &handler); err != nil {
-			return nil, fmt.Errorf("proxy handler: %w", err)
-		}
-		return handler, nil
+		return proxyHandlerFromMap(raw)
 	}
 	if _, ok := raw["routes"]; ok {
-		var handler ProxyHandler
-		if err := mapInto(raw, &handler); err != nil {
-			return nil, fmt.Errorf("proxy handler: %w", err)
-		}
-		return handler, nil
+		return proxyHandlerFromMap(raw)
 	}
 	if _, ok := raw["forward"]; ok {
-		var handler ProxyHandler
-		if err := mapInto(raw, &handler); err != nil {
-			return nil, fmt.Errorf("proxy handler: %w", err)
-		}
-		return handler, nil
+		return proxyHandlerFromMap(raw)
 	}
 
 	var handler IndependentHandler
@@ -196,6 +230,70 @@ func handlerFromMap(raw map[string]any) (Handler, error) {
 		return nil, fmt.Errorf("handler: %w", err)
 	}
 	return handler, nil
+}
+
+func proxyHandlerFromMap(raw map[string]any) (Handler, error) {
+	normalizeProxyOutbounds(raw)
+	var handler ProxyHandler
+	if err := mapInto(raw, &handler); err != nil {
+		return nil, fmt.Errorf("proxy handler: %w", err)
+	}
+	if handler.Outbounds == nil {
+		handler.Outbounds = map[string][]string{}
+	}
+	return handler, nil
+}
+
+// normalizeProxyOutbounds turns the old list-plus-forward shape into the command map.
+// Forward is not a field anymore; each forward command becomes one outbound list.
+func normalizeProxyOutbounds(raw map[string]any) {
+	forward, _ := raw["forward"].(map[string]any)
+	switch outbounds := raw["outbounds"].(type) {
+	case []any:
+		raw["outbounds"] = outboundsMapFromLegacy(outbounds, forward)
+	case nil:
+		if len(forward) > 0 {
+			raw["outbounds"] = outboundsMapFromLegacy(nil, forward)
+		}
+	}
+	delete(raw, "forward")
+}
+
+func outboundsMapFromLegacy(urls []any, forward map[string]any) map[string]any {
+	converted := map[string]any{}
+	if len(forward) > 0 {
+		for command, target := range forward {
+			url, _ := target.(string)
+			if command == "" || url == "" {
+				continue
+			}
+			converted[command] = []any{url}
+		}
+		return converted
+	}
+	for _, item := range urls {
+		url, _ := item.(string)
+		if url == "" {
+			continue
+		}
+		command := commandFromOutboundLink(url)
+		list, _ := converted[command].([]any)
+		converted[command] = append(list, url)
+	}
+	return converted
+}
+
+func commandFromOutboundLink(url string) string {
+	const key = "command="
+	i := strings.Index(url, key)
+	if i < 0 {
+		return ""
+	}
+	rest := url[i+len(key):]
+	if end := strings.IndexByte(rest, '&'); end >= 0 {
+		rest = rest[:end]
+	}
+	return rest
 }
 
 func mapInto(src map[string]any, dst any) error {
@@ -572,7 +670,10 @@ func (s *Service) Validate() error {
 }
 
 func ValidateProxyForwards(proxyHandler ProxyHandler) error {
-	for route := range proxyHandler.Forward {
+	if len(proxyHandler.Routes) == 0 {
+		return nil
+	}
+	for route := range proxyHandler.Outbounds {
 		if !slices.Contains(proxyHandler.Routes, route) {
 			return fmt.Errorf("route %q is not listed in routes", route)
 		}

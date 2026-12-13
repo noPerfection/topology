@@ -167,6 +167,35 @@ func (c *Client) GetFacade(mushroomURL string, command ...string) (string, error
 	return facade, nil
 }
 
+// GetProxyFacade resolves one proxy hop. It uses the same request as GetFacade.
+func (c *Client) GetProxyFacade(mushroomURL string, command ...string) (string, error) {
+	return c.GetFacade(mushroomURL, command...)
+}
+
+// GetExtensionFacades returns every extension facade in the dependency list for command.
+func (c *Client) GetExtensionFacades(mushroomURL string, command ...string) ([]string, error) {
+	params := datatype.New().Set("service", mushroomURL)
+	if len(command) > 0 && command[0] != "" {
+		params.Set("command", command[0])
+	}
+
+	reply, err := c.Request(&message.Request{
+		Command:    GetExtensionFacades,
+		Parameters: params,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("socket.Request('%s'): %w", GetExtensionFacades, err)
+	}
+	if !reply.IsOK() {
+		return nil, fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
+	}
+	facades, err := reply.ReplyParameters().StringsValue("facades")
+	if err != nil {
+		return nil, fmt.Errorf("reply.ReplyParameters().StringsValue('facades'): %w", err)
+	}
+	return facades, nil
+}
+
 // GetLink normalizes mushroomURL into a full Mushroom link.
 //
 // Symbol:

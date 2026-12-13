@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/ahmetson/mushroom"
@@ -407,14 +406,11 @@ func (a *NoPerfection) validateServiceTopology(service Service, visiting map[str
 }
 
 func (a *NoPerfection) validateProxyHandler(proxyHandler ProxyHandler) error {
-	for _, outbound := range proxyHandler.Outbounds {
-		if _, err := a.GetHandler("*" + outbound); err != nil {
-			return fmt.Errorf("outbound %q: %w", outbound, err)
-		}
-	}
-	for route, outboundRef := range proxyHandler.Forward {
-		if !slices.Contains(proxyHandler.Outbounds, outboundRef) {
-			return fmt.Errorf("forward route %q: outbound %q is not listed in outbounds", route, outboundRef)
+	for _, urls := range proxyHandler.Outbounds {
+		for _, outbound := range urls {
+			if _, err := a.GetHandler("*" + outbound); err != nil {
+				return fmt.Errorf("outbound %q: %w", outbound, err)
+			}
 		}
 	}
 	return nil
@@ -545,7 +541,7 @@ func (a *NoPerfection) ValidateProtocolOrdersFor(serviceConfig Service) ([]strin
 				continue
 			}
 
-			for _, outboundURL := range proxyHandler.Outbounds {
+			for _, outboundURL := range proxyHandler.OutboundURLs() {
 				outboundService, outboundHandler, err := a.serviceAndHandlerFromDep(outboundURL)
 				if err != nil {
 					if errors.Is(err, ErrServiceNotFound) {
@@ -1014,6 +1010,71 @@ func (a *NoPerfection) GetFacade(mushroomURL string, command ...string) (mushroo
 	}
 
 	return link, nil
+}
+
+// GetProxyFacade resolves one proxy hop for mushroomURL.
+// It follows handler-deps and command-deps proxy links, the same path as GetFacade.
+func (a *NoPerfection) GetProxyFacade(mushroomURL string, command ...string) (mushroom.Hypha, error) {
+	return a.GetFacade(mushroomURL, command...)
+}
+
+// GetExtensionFacades returns every extension in the matching dependency list.
+// A command dep for command returns only that command's extensions.
+// When that command has no command dep, the handler-dep extensions for the URL category are returned.
+func (a *NoPerfection) GetExtensionFacades(mushroomURL string, command ...string) ([]string, error) {
+	service, err := a.GetService(mushroomURL)
+	if err != nil {
+		return nil, fmt.Errorf("GetExtensionFacades(%q): %w", mushroomURL, err)
+	}
+	hypha, err := a.toHypha(mushroomURL)
+	if err != nil {
+		return nil, fmt.Errorf("GetExtensionFacades(%q): %w", mushroomURL, err)
+	}
+	category := depCategory(hypha)
+	cmd := ""
+	if len(command) > 0 {
+		cmd = command[0]
+	}
+	if cmd != "" {
+		handler, err := service.HandlerByCategory(category)
+		if err == nil {
+			if ind, ok := handler.AsIndependentHandler(); ok {
+				for _, dep := range ind.CommandDeps {
+					if dep.Name != cmd {
+						continue
+					}
+					return a.extensionFacadeLinks(dep.Extensions)
+				}
+			}
+		}
+	}
+	for _, dep := range service.HandlerDeps {
+		if dep.Name != category {
+			continue
+		}
+		return a.extensionFacadeLinks(dep.Extensions)
+	}
+	return []string{}, nil
+}
+
+func (a *NoPerfection) extensionFacadeLinks(links []string) ([]string, error) {
+	out := make([]string, 0, len(links))
+	for _, link := range links {
+		if link == "" {
+			continue
+		}
+		service, category, err := a.ResolveDep(link)
+		if err != nil {
+			return nil, fmt.Errorf("extension %q: %w", link, err)
+		}
+		facade := service.mushroomURL.AsLink()
+		if facade.AdditionalProps == nil {
+			facade.AdditionalProps = map[string]string{}
+		}
+		facade.AdditionalProps["category"] = category
+		out = append(out, facade.String())
+	}
+	return out, nil
 }
 
 // GetServices resolves a Mushroom URL and returns the services at that path.

@@ -510,13 +510,9 @@ func TestValidateProxyForwards(t *testing.T) {
 			Endpoint: message.NewEndpoint("proxy", 4101),
 		},
 		Routes: []string{"hello", "age-verification"},
-		Outbounds: []string{
-			defaultProxyOutbound,
-			helloWorldOutbound,
-		},
-		Forward: map[string]string{
-			"hello":            defaultProxyOutbound,
-			"age-verification": helloWorldOutbound,
+		Outbounds: map[string][]string{
+			"hello":            {defaultProxyOutbound},
+			"age-verification": {helloWorldOutbound},
 		},
 	}
 	service := Service{
@@ -529,13 +525,14 @@ func TestValidateProxyForwards(t *testing.T) {
 		t.Fatalf("ValidateService with forward mappings: %v", err)
 	}
 
-	proxyHandler.Forward = map[string]string{"missing-route": helloWorldOutbound}
+	proxyHandler.Outbounds = map[string][]string{"missing-route": {helloWorldOutbound}}
 	service.Handlers = []Handler{proxyHandler}
 	if err := service.Validate(); err == nil {
 		t.Fatal("ValidateService with forward route missing from routes returned nil error")
 	}
 
-	proxyHandler.Forward = map[string]string{"hello": "pkg:$?var=services[name:missing-service]&category=main"}
+	proxyHandler.Routes = []string{"hello", "age-verification"}
+	proxyHandler.Outbounds = map[string][]string{"hello": {"pkg:$?var=services[name:missing-service]&category=main"}}
 	service.Handlers = []Handler{proxyHandler}
 	_, err := loadServices(t, []Service{
 		{
@@ -583,8 +580,8 @@ func TestProxyHandlerUnmarshalForwardOnly(t *testing.T) {
 	if !ok {
 		t.Fatal("handler is not a ProxyHandler")
 	}
-	if len(proxyHandler.Forward) != 1 || proxyHandler.Forward["hello"] != "pkg:$?var=services[name:hello-world]&category=main" {
-		t.Fatalf("Forward = %#v, want hello mapping", proxyHandler.Forward)
+	if len(proxyHandler.Outbounds["hello"]) != 1 || proxyHandler.Outbounds["hello"][0] != "pkg:$?var=services[name:hello-world]&category=main" {
+		t.Fatalf("Outbounds = %#v, want hello mapping", proxyHandler.Outbounds)
 	}
 }
 
@@ -714,22 +711,22 @@ func TestServiceEqualHandlers(t *testing.T) {
 func TestProxyHandlerSetOutbound(t *testing.T) {
 	existing := "pkg:$?var=services[name:custom-service]&category=api"
 	proxy := ProxyHandler{
-		Outbounds: []string{existing},
+		Outbounds: map[string][]string{"api": {existing}},
 	}
 	updated := "pkg:$?var=services[name:custom-service]&category=web"
 
-	if proxy.SetOutbound(existing) {
+	if proxy.SetOutbound("api", existing) {
 		t.Fatal("SetOutbound returned true, want false when already set")
 	}
 
-	if !proxy.SetOutbound(updated) {
+	if !proxy.SetOutbound("web", updated) {
 		t.Fatal("SetOutbound returned false, want true for append")
 	}
 	if len(proxy.Outbounds) != 2 {
 		t.Fatalf("len(Outbounds) = %d, want 2", len(proxy.Outbounds))
 	}
-	if proxy.Outbounds[1] != updated {
-		t.Fatalf("Outbounds[1] = %q, want %q", proxy.Outbounds[1], updated)
+	if proxy.Outbounds["web"][0] != updated {
+		t.Fatalf("Outbounds[web] = %#v, want %q", proxy.Outbounds["web"], updated)
 	}
 }
 

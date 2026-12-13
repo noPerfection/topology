@@ -27,6 +27,7 @@ const (
 	Services                      = "services"
 	GetHandler                    = "get-handler"
 	GetFacade                     = "get-facade"
+	GetExtensionFacades           = "get-extension-facades"
 	GetLink                       = "get-link"
 	AddService                    = "add-service"
 	SetService                    = "set-service"
@@ -256,6 +257,23 @@ func (h *Handler) GetFacade(mushroomURL string, command ...string) (string, erro
 	}
 
 	return h.getFacade(mushroomURL, command...)
+}
+
+// GetProxyFacade resolves one proxy hop before the topology handler is started.
+func (h *Handler) GetProxyFacade(mushroomURL string, command ...string) (string, error) {
+	return h.GetFacade(mushroomURL, command...)
+}
+
+// GetExtensionFacades returns every extension facade before the topology handler is started.
+func (h *Handler) GetExtensionFacades(mushroomURL string, command ...string) ([]string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if err := h.requireNotStarted(); err != nil {
+		return nil, err
+	}
+
+	return h.getExtensionFacades(mushroomURL, command...)
 }
 
 // GetLink normalizes mushroomURL into a full Mushroom link before start.
@@ -548,6 +566,24 @@ func (h *Handler) getFacade(mushroomURL string, command ...string) (string, erro
 	return link.AsLink().String(), nil
 }
 
+func (h *Handler) getExtensionFacades(mushroomURL string, command ...string) ([]string, error) {
+	if h.config == nil {
+		return nil, fmt.Errorf("nil config")
+	}
+	if len(mushroomURL) == 0 {
+		return nil, fmt.Errorf("mushroom url is empty")
+	}
+
+	topologyMutationMu.Lock()
+	defer topologyMutationMu.Unlock()
+
+	links, err := h.config.GetExtensionFacades(mushroomURL, command...)
+	if err != nil {
+		return nil, fmt.Errorf("config.GetExtensionFacades(%q): %w", mushroomURL, err)
+	}
+	return links, nil
+}
+
 func (h *Handler) getLink(mushroomURL string) (string, error) {
 	if h.config == nil {
 		return "", fmt.Errorf("nil config")
@@ -764,7 +800,7 @@ func (h *Handler) onGetHandler(req message.RequestInterface) message.ReplyInterf
 func serializeHandler(record config.Handler) config.Handler {
 	if proxy, ok := record.AsProxyHandler(); ok {
 		if proxy.Outbounds == nil {
-			proxy.Outbounds = []string{}
+			proxy.Outbounds = map[string][]string{}
 		}
 		return proxy
 	}
@@ -794,6 +830,21 @@ func (h *Handler) onGetFacade(req message.RequestInterface) message.ReplyInterfa
 	}
 
 	return req.Ok(datatype.New().Set("facade", facade))
+}
+
+// onGetExtensionFacades returns every extension facade for a service.
+// Requires 'service'. Optional 'command' selects a command dep; otherwise handler-deps are used.
+func (h *Handler) onGetExtensionFacades(req message.RequestInterface) message.ReplyInterface {
+	mushroomURL, err := req.RouteParameters().StringValue(Service)
+	if err != nil {
+		return req.Fail(fmt.Sprintf("req.Parameters.GetString('service'): %v", err))
+	}
+	command, _ := req.RouteParameters().StringValue("command")
+	facades, err := h.getExtensionFacades(mushroomURL, optionalCommand(command)...)
+	if err != nil {
+		return req.Fail(fmt.Sprintf("h.getExtensionFacades(%q): %v", mushroomURL, err))
+	}
+	return req.Ok(datatype.New().Set("facades", facades))
 }
 
 // onGetLink returns a normalized full Mushroom link for mushroomURL.
@@ -951,6 +1002,7 @@ func (h *Handler) onClose(req message.RequestInterface) message.ReplyInterface {
 		if handler != nil {
 			_ = handler.Close()
 		}
+		clearServingHandler(h)
 	}()
 	return req.Ok(datatype.New())
 }
@@ -1009,6 +1061,9 @@ func (h *Handler) Start() error {
 	if err := h.handler.Route(GetFacade, h.onGetFacade); err != nil {
 		return fmt.Errorf("h.handler.Route('%s'): %v", GetFacade, err)
 	}
+	if err := h.handler.Route(GetExtensionFacades, h.onGetExtensionFacades); err != nil {
+		return fmt.Errorf("h.handler.Route('%s'): %v", GetExtensionFacades, err)
+	}
 	if err := h.handler.Route(GetLink, h.onGetLink); err != nil {
 		return fmt.Errorf("h.handler.Route('%s'): %v", GetLink, err)
 	}
@@ -1055,7 +1110,34 @@ func (h *Handler) Start() error {
 		return fmt.Errorf("h.handler.Start(): %w", err)
 	}
 	h.started = true
+	setServingHandler(h)
 	return nil
+}
+
+var (
+	servingMu      sync.Mutex
+	servingHandler *Handler
+)
+
+// ServingHandler returns the topology handler started in this process.
+func ServingHandler() *Handler {
+	servingMu.Lock()
+	defer servingMu.Unlock()
+	return servingHandler
+}
+
+func setServingHandler(h *Handler) {
+	servingMu.Lock()
+	servingHandler = h
+	servingMu.Unlock()
+}
+
+func clearServingHandler(h *Handler) {
+	servingMu.Lock()
+	if servingHandler == h {
+		servingHandler = nil
+	}
+	servingMu.Unlock()
 }
 
 func (h *Handler) isTopologyAlreadyRunning() bool {

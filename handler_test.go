@@ -357,24 +357,26 @@ func TestHandlerForReplyNilOutbounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("datatype.NewFromInterface: %v", err)
 	}
-	outbounds, ok := params["outbounds"].([]any)
+	outbounds, ok := params["outbounds"].(map[string]any)
 	if !ok {
-		t.Fatalf("outbounds = %#v, want empty list", params["outbounds"])
+		t.Fatalf("outbounds = %#v, want empty map", params["outbounds"])
 	}
 	if len(outbounds) != 0 {
 		t.Fatalf("len(outbounds) = %d, want 0", len(outbounds))
 	}
 
+	keptURL := "pkg:$?var=services[name:hello-world]&category=main"
 	kept := config.ProxyHandler{
 		IndependentHandler: record.IndependentHandler,
-		Outbounds:          []string{"pkg:$?var=services[name:hello-world]&category=main"},
+		Outbounds:          map[string][]string{"hello": {keptURL}},
 	}
 	params, err = datatype.NewFromInterface(serializeHandler(kept))
 	if err != nil {
 		t.Fatalf("datatype.NewFromInterface with outbound: %v", err)
 	}
-	outbounds, ok = params["outbounds"].([]any)
-	if !ok || len(outbounds) != 1 || outbounds[0] != kept.Outbounds[0] {
+	outbounds, ok = params["outbounds"].(map[string]any)
+	hello, _ := outbounds["hello"].([]any)
+	if !ok || len(hello) != 1 || hello[0] != keptURL {
 		t.Fatalf("outbounds = %#v, want the existing url", params["outbounds"])
 	}
 }

@@ -18,8 +18,8 @@ func TestServiceJSONProxyHandlers(t *testing.T) {
 					Category: "auth",
 					Endpoint: message.NewEndpoint("auth_1", 4301),
 				},
-				Outbounds: []string{
-					"pkg:$?var=services[name:user_service]&category=main",
+				Outbounds: map[string][]string{
+					"main": {"pkg:$?var=services[name:user_service]&category=main"},
 				},
 			},
 		},
@@ -47,8 +47,8 @@ func TestServiceJSONProxyHandlers(t *testing.T) {
 	if len(proxyHandler.Outbounds) != 1 {
 		t.Fatalf("Proxy handler outbounds = %#v, want one outbound", proxyHandler.Outbounds)
 	}
-	if proxyHandler.Outbounds[0] != "pkg:$?var=services[name:user_service]&category=main" {
-		t.Fatalf("Outbound url = %q, want user_service facade url", proxyHandler.Outbounds[0])
+	if len(proxyHandler.Outbounds["main"]) != 1 || proxyHandler.Outbounds["main"][0] != "pkg:$?var=services[name:user_service]&category=main" {
+		t.Fatalf("Outbound url = %#v, want user_service facade url", proxyHandler.Outbounds["main"])
 	}
 }
 
